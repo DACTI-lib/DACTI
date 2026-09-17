@@ -5,7 +5,6 @@
 using std::isfinite;
 using std::isinf;
 using std::isnan;
-using namespace dacti::core;
 
 namespace dacti::core {
 
@@ -33,14 +32,14 @@ namespace dacti::core {
 	using vec4i_t = linalg::vec<int, 4>;
 
 	enum dimension_t { DIM_X = 0,
-		                 DIM_Y = 1 };
+		               DIM_Y = 1 };
 
-	enum class boundary_position { NEG_X,
-		                             POS_X,
-		                             NEG_Y,
-		                             POS_Y,
-		                             NEG_Z,
-		                             POS_Z };
+	enum class boundary_position {NEG_X, 
+								  POS_X, 
+								  NEG_Y, 
+								  POS_Y, 
+								  NEG_Z, 
+								  POS_Z};
 
 	template<typename T>
 	struct is_vec {
@@ -56,4 +55,4 @@ namespace dacti::core {
 	constexpr bool is_vec_v = is_vec<T>::value;
 
 
-}    // namespace dacti::core
+}// namespace dacti::core

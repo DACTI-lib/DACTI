@@ -1,43 +1,46 @@
-#include "config/config.hpp"
+#include <integrator/quadtree_integrator.hpp>
+#include <integrator/error_estimators.hpp>
+#include <integrator/slope_limiters.hpp>
+
+#include "io/vtu_writer.hpp"
+#include "io/htg_writer.hpp"
 #include "driver/default_driver.hpp"
-#include "driver/io/vtu_writer.hpp"
-#include "driver/observer/drop_energy.hpp"
-#include "integrator/error_estimators.hpp"
-#include "integrator/integrator.hpp"
-#include "integrator/slope_limiters.hpp"
 #include "model/multi.hpp"
 #include "scene/scene.hpp"
+#include "config/config.hpp"
+
+#include "driver/observers/droplet_energy.hpp"
 
 using namespace dacti;
 
 template<typename Model>
-void run(const std::string &case_name) {
-	auto config = std::make_shared<config::Config<Model>>(case_name);
+void run(const std::string& case_name) {
+	auto model = Model{};
 
-	scene::Scene<Model> scene(config);
+	integrator::quadtree_integrator integrator{
+	        integrator::slope::minmod{},
+	        integrator::error::weighted_laplacian{Model::primitive_t::constant(1.0)},
+	        0.0,
+	        0.0
+	};
 
-	integrator::Integrator integrator{
-	    integrator::slope::minmod{},
-	    integrator::error::weighted_laplacian{config->error_weights},
-	    scene,
-	    config};
+	io::vtu_writer writer{};
+	// io::htg_writer writer{};
+	scene::scene<Model> scene;
+	driver::run_config rc;
 
-	io::vtu_writer writer(config->case_name, config->result_out_dir);
+	// Load and apply configuration
+	config::load_and_apply(case_name, scene, rc, integrator, model, writer);
 
 	auto driver = driver::default_driver{
-	    integrator,
-	    writer,
-	    config,
-	    std::tuple{observer::DropEnergy()}};
+	        integrator, scene, model, writer,
+	        std::tuple{dacti::driver::observers::droplet_energy<Model>{}}
+	};
 
-	if (config->visualize_mesh) {
-		scene.visualize_mesh(integrator.get_domain());
-	} else {
-		driver.run();
-	}
+	driver.run(rc);
 }
 
-int main(int argc, char *argv[]) {
+int main(int argc, char* argv[]) {
 
 	std::string case_name = argv[1];
 

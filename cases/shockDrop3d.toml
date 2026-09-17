@@ -35,7 +35,8 @@ scaling = [0.25, 0.25, 0.25]
 translation = [-1.5,0.0,0.0]
 
 [boundary_conditions.X.neg]
-type = "inflow_r"
+type = "inflow"
+value_type = "specified"
 value = [0.0, 2.667, 467.71, 0.0, 0.0, 4.5e5, 0.0]
 
 [[refinement_zone]]

@@ -1,118 +1,196 @@
 #pragma once
 
-#include "integrator/boundary.hpp"
-#include "scene/object_mesh.hpp"
-#include <filesystem>
+#include <dacti.hpp>
+
+#include <core/util.hpp>
+
 #include <optional>
+#include <filesystem>
 #include <toml++/toml.hpp>
+
+#include <model/model.hpp>
+
+#include <config/model_dict.hpp>
+#include <config/util.hpp>
+
+#include <scene/scene.hpp>
+#include <driver/default_driver.hpp>
+
+#include "geometry_mesh_data.hpp"
 
 namespace dacti::config {
 
-	template<typename M>
-	class Config {
-	private:
-		using vecn_t = typename M::vecn_t;
-		using prim_t = typename M::prim_t;
-		/*
-			boundary condition function type;
-			(coord, normal) -> Boundary
-		*/
-		using bc_t = std::function<integrator::Boundary<M>(vecn_t, vecn_t)>;
+	template<typename Model, typename Integrator, typename Writer>
+	void load_and_apply(
+		const std::string& scene_file_path, 
+		scene::scene<Model>& scn, 
+		driver::run_config& rc, 
+		Integrator& integrator, 
+		Model& model, 
+		Writer& writer) 
+	{
+		std::filesystem::path p = std::filesystem::canonical(scene_file_path);
 
-	public:
-		std::filesystem::path config_file_path;
-		std::filesystem::path config_file_dir;
-		std::filesystem::path prj_dir;
-		std::string result_out_dir;
+		std::filesystem::path parent = p.parent_path();
 
-		std::string case_name;
-		bool visualize_mesh;
-		vecn_t active_size;
-		scalar_t side_length;
+		std::string out_dir = parent / "out";
 
-		scalar_t io_interval;
-		scalar_t end_time;
-		scalar_t signal_time;
-		scalar_t convergence_tol;
-		scalar_t max_cfl;
-		scalar_t max_dt;
+		toml::table tbl;
 
-		int min_refinement_level;
-		int max_refinement_level;
-		int max_refinement_level_geom;
-		scalar_t refinement_radius;
-		vec2_t error_threshold;
-		prim_t error_weights;
+		spdlog::info("Reading case file at '{}'...", p.string());
 
-		prim_t p_ref;
-		vecn_t vel_ref;
-		std::optional<vec2_t> rho_ref;
+		tbl = toml::parse_file(p.string());
 
-		prim_t p_in;    // inflow/Dirichlet boundary condition
-		scalar_t fade_in;
+		std::filesystem::create_directories(out_dir);
 
-		std::array<std::optional<std::array<bc_t, 2>>, M::NumDims> domain_bc;
-		std::array<bool, M::NumDims> IsPeriodic;
+		scn.name = get_entry<std::string>(tbl, "scene.name");
+		scn.active_size = get_entry<vec_t<Model::NumDims>>(tbl, "scene.domain_size");
 
-		struct ic_t {
-			// function pointer that takes a position and returns primitive variables
-			std::function<prim_t(vecn_t)> x2p;
-			std::string type;
-			size_t jump_axis;
-			scalar_t jump_location;
-			bool diffuse_ic;
-		};
-		ic_t ic;
+		scn.side_length = scn.active_size.maxCoeff();
 
-		struct Object {
-			ObjMesh mesh;
-			std::string type;
-			std::optional<bc_t> bc;
-
-			Object(const ObjMesh &mesh, std::string type, std::optional<bc_t> bc) :
-			    mesh(mesh), type(type), bc(bc) {}
-		};
-		std::vector<Object> objects;
-
-		struct RefineZone {
-			vec3_t x0, x1;
-			Transform t;
-			size_t refinement_level;
-
-			[[nodiscard]] bool contains(const vec3_t &x) const {
-				vec3_t x_local = t.transform_point_inverse(x);
-				return x_local.cwiseLesserThan(x1).all() && x_local.cwiseGreaterThan(x0).all();
-			}
-		};
-		std::vector<RefineZone> refine_zones;
+		scn.out_dir = out_dir;
 
 
-		// constructor
-		Config(const std::string &config_file) {
-			config_file_path = std::filesystem::canonical(config_file);
-			config_file_dir  = config_file_path.parent_path();
-			prj_dir          = config_file_dir.parent_path();
+		rc.io_interval = get_entry<scalar_t>(tbl, "run.print_interval");
+		rc.end_time = get_entry<scalar_t>(tbl, "run.end_time");
+		rc.signal_time = get_entry<scalar_t>(tbl, "run.signal_time", -1.0);
+		rc.convergence_tol = get_entry<scalar_t>(tbl, "run.steady_tol", -1.0);
 
-			// load config file
-			spdlog::info("Loading case config at '{}'...", config_file_path.string());
-			toml::table config_table = toml::parse_file(config_file_path.string());
+		scn.ref_error = get_entry<vec2_t>(tbl, "integrator.error_threshold");
+		scn.min_refinement_level = get_entry<size_t>(tbl, "integrator.min_refinement_level");
+		scn.max_refinement_level = get_entry<size_t>(tbl, "integrator.max_refinement_level");
+		scn.max_refinement_level_geom = get_entry<size_t>(tbl, "integrator.max_refinement_level_geom", scn.max_refinement_level);
+		scn.refinement_radius = get_entry<scalar_t>(tbl, "integrator.refinement_radius", 2.0);
 
-			load_config(config_table);
+		model_dict<Model> dict(tbl["model"]);
+		scn.initial_condition = dict.parse_initial_condition(tbl["initial_condition"]);
+		scn.reference_state = dict.get_primitive_ref();
+		scn.reference_velocity = dict.get_velocity_ref();
+		scn.reference_density = dict.get_density_ref();
 
-			spdlog::info("Case config loaded successfully.");
-		}
+		integrator.max_cfl = get_entry<scalar_t>(tbl, "integrator.max_cfl");
+		integrator.max_dt = get_entry<scalar_t>(tbl, "integrator.max_dt", rc.io_interval);
+		integrator.error_estimator.weights = get_entry<typename Model::primitive_t>(tbl, "integrator.error_weights", Model::primitive_t::One());
+		
+		std::array<std::string, 3> DIM_NAMES = {"X", "Y", "Z"};
 
-		void load_config(toml::table &config_table);
+		for(int dim = 0; dim < Model::NumDims; dim++) {
+			if(auto type = tbl["boundary_conditions"][DIM_NAMES[dim]]["type"].value<std::string>()) {
+				if(*type == "periodic") {
+					// Don't have to do anything
+				}
 
-		bc_t parse_boundary_condition(toml::table &bc_table);
-		ic_t parse_initial_condition(toml::table &ic_table);
+			} else {
 
-		void add_object(const std::vector<ObjMesh> &mesh_group,
-		                std::string type,
-		                std::optional<bc_t> bc) {
-			for (const ObjMesh &mesh: mesh_group) {
-				objects.push_back(Object{mesh, type, bc});
+				typename scene::scene<Model>::bc_t neg = dict.parse_boundary_condition(tbl["boundary_conditions"][DIM_NAMES[dim]]["neg"]);
+				typename scene::scene<Model>::bc_t pos = dict.parse_boundary_condition(tbl["boundary_conditions"][DIM_NAMES[dim]]["pos"]);
+
+				scn.domain_boundary_conditions[dim] = {neg, pos};
 			}
 		}
-	};
-}    // namespace dacti::config
+
+		std::unordered_map<std::string, scene::transform> transforms;
+
+		if (tbl.contains("geometry")) {
+			tbl["geometry"].as_array()->for_each([&](toml::table geom) {
+
+				std::string name = geom["name"].as_string()->get();
+				std::string type = get_entry<std::string>(geom, "type", "solid");
+
+				scene::transform t;
+				t.rotation 	  = get_entry<vec3_t>(geom, "rotation", vec3_t::Zero());
+				t.scaling 	  = get_entry<vec3_t>(geom, "scaling", vec3_t::One());
+				t.translation = get_entry<vec3_t>(geom, "translation", vec3_t::Zero());
+
+				bool is_boundary = false;
+				std::string as_domain_boundary = get_entry<std::string>(geom, "as_domain_boundary", "none");
+				if (type == "solid") is_boundary = true;
+
+				if(geom["path"]) {
+					std::string path = geom["path"].as_string()->get();
+					std::filesystem::path file_path = parent / path;
+
+					std::string mp = std::filesystem::canonical(file_path).string();
+
+					spdlog::info("Reading mesh file at '{}'...", mp);
+
+					geometry::mesh_data mesh_data(mp);
+
+					toml::table geo = *geom.as_table();
+
+					mesh_data.is_smooth = get_entry<bool>(geo, "smooth", true);
+	
+					auto mesh_group = scene::process_mesh_data(mesh_data, t, true);
+
+					spdlog::info("Loading boundary mesh {}...", file_path.string());
+					spdlog::info("Contained {} objects.", mesh_group.size());
+
+					for (int i = 0; auto mesh: mesh_group) {
+#ifdef NDEBUG
+						igl::writeSTL(fmt::format("{}/{}_component_{}.stl", out_dir, name, i), mesh.V, mesh.F, mesh.VN);
+#endif
+						i++;
+					}
+					
+					if (is_boundary)
+						scn.add_mesh_group(mesh_group, type, dict.parse_boundary_condition(tbl["boundary_conditions"][name]));
+					else
+						scn.add_mesh_group(mesh_group, type, std::nullopt);
+
+				} else if(geom["shape"]) {	// 2D Geometries
+					geometry::mesh_data mesh_data(*geom.as_table());
+
+					auto mesh_group = scene::process_mesh_data(mesh_data, t, false, false);
+
+					for (int i = 0; auto mesh: mesh_group) {
+#ifdef NDEBUG
+						igl::writeSTL(fmt::format("{}/{}_component_{}.stl", out_dir, name, i), mesh.V, mesh.F, mesh.VN);
+#endif
+						i++;
+					}
+
+					if (as_domain_boundary != "none") {
+						size_t delimiter = as_domain_boundary.find(".");
+						std::string dim = as_domain_boundary.substr(0, delimiter);
+						std::string dir = as_domain_boundary.substr(delimiter + 1);
+
+						scn.add_mesh_group(mesh_group, type, dict.parse_boundary_condition(tbl["boundary_conditions"][dim][dir]));
+					}
+					else if (is_boundary)
+						scn.add_mesh_group(mesh_group, type, dict.parse_boundary_condition(tbl["boundary_conditions"][name]));
+					else
+						scn.add_mesh_group(mesh_group, type, std::nullopt);
+
+				} else {
+					spdlog::error("Geometry '{}' needs to either have an associated file path or a shape.");
+					throw std::runtime_error("Undefined Geometry");
+				}
+
+				if(transforms.contains(name)) {
+					spdlog::warn("Duplicate Object name: {}", name);
+				}
+
+				transforms[name] = t;
+
+
+			});
+		}
+
+		if(tbl.contains("refinement_zone")) {
+			tbl["refinement_zone"].as_array()->for_each([&](toml::table zone) {
+				scene::transform t;
+				if (zone["transform_like"])
+					t = transforms[zone["transform_like"].as_string()->get()];
+
+				scn.zones.emplace_back(
+					get_entry<vec3_t>(zone, "start"), 
+					get_entry<vec3_t>(zone, "end"), 
+					t, 
+					get_entry<size_t>(zone, "max_refinement_level")
+				);
+			});
+		}
+
+		writer.out_dir = out_dir;
+	}
+}

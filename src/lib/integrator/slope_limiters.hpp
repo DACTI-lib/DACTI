@@ -44,10 +44,10 @@ namespace dacti::integrator::slope {
 	};
 
 	struct koren {
-		inline scalar_t operator()(scalar_t s1, scalar_t s2) const {
+		inline scalar_t operator()(scalar_t s1, scalar_t s2)const {
 			scalar_t r = (s1 + 1e-9_ds) / (s2 + 1e-9_ds);
 			return std::max(0.0_ds,
-			                std::min(2.0 * r, std::min((1.0_ds + 2.0_ds * r) / 3.0_ds, 2._ds))) *
+			                std::min(2.0*r, std::min( (1.0_ds + 2.0_ds * r) / 3.0_ds , 2._ds))) *
 			       s2;
 		}
 	};
@@ -55,4 +55,4 @@ namespace dacti::integrator::slope {
 	struct first_order {
 		inline scalar_t operator()(scalar_t s1, scalar_t s2) const { return 0.0_ds; }
 	};
-}    // namespace dacti::integrator::slope
+}// namespace dacti::model::slope
